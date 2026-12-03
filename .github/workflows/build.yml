@@ -1,0 +1,254 @@
+# The release build, run from the public repository faysaliteng/akron-release-runner
+# (owner, 3 Dec 2026: the organisation's Actions are blocked on billing; public repositories
+# build for free). That repository holds only this workflow: the source stays in the private
+# akronlogic-labs/akron-code and is checked out at the tag with a read-only token
+# (secret AKRON_SOURCE_TOKEN, created by the owner). Nothing here can publish: the finished
+# bundle is a one-day artifact that scripts/release/publish-from-runner.sh, on the Mac,
+# downloads and hands to akroncode.dev's release receiver. Keep this file in step with
+# .github/workflows/build-desktop.yml.
+name: Build Akron Code release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag in akronlogic-labs/akron-code, e.g. v1.7.40'
+        required: true
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: akronlogic-labs/akron-code
+          ref: ${{ inputs.tag }}
+          token: ${{ secrets.AKRON_SOURCE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run brand:check
+      - run: npm run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+      - name: Verify zero source maps in dist/
+        run: |
+          MAPS=$(find dist -name '*.map' | wc -l | tr -d ' ')
+          echo "Source maps found: $MAPS"
+          [ "$MAPS" -eq 0 ]
+      - run: npm test
+      - run: npm run eval:all && node scripts/parity-audit.js && node test/cross-platform-audit.test.js
+
+  package:
+    needs: test
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+            cmd: npm run build && npx electron-builder --mac dir --config.compression=normal --publish never && node scripts/inject-mac-ext-folder.js
+          - os: windows-latest
+            platform: win
+            cmd: npm run build && npx electron-builder --win --config.compression=normal --publish never
+          - os: ubuntu-latest
+            platform: linux-x64
+            cmd: npm run build && npx electron-builder --linux AppImage tar.gz --x64 --config.compression=normal --publish never
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            cmd: npm run build && npx electron-builder --linux AppImage tar.gz --arm64 --config.compression=normal --publish never
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: akronlogic-labs/akron-code
+          ref: ${{ inputs.tag }}
+          token: ${{ secrets.AKRON_SOURCE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Free disk space (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h / | tail -1
+      - name: Prepare vendor runtimes directory
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node -e "require('fs').mkdirSync('vendor/runtimes', { recursive: true })"
+          node scripts/vendor-runtimes.js --download --stale || node scripts/vendor-runtimes.js --download --stale
+          node -e "const fs=require('fs');const left=fs.readdirSync('vendor/runtimes').filter((d)=>d.endsWith('.staging'));if(left.length){console.error('leftover staging dirs: '+left);process.exit(1)}"
+          node scripts/vendor-node.js || node scripts/vendor-node.js
+          node scripts/vendor-git.js || node scripts/vendor-git.js
+          node scripts/vendor-python.js || node scripts/vendor-python.js
+          node scripts/vendor-lsp.js || node scripts/vendor-lsp.js
+          node scripts/vendor-node.js --check
+          node scripts/vendor-git.js --check
+          node scripts/vendor-python.js --check
+          node scripts/vendor-lsp.js --check
+      - name: Package ${{ matrix.platform }} installer
+        run: ${{ matrix.cmd }}
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+      - name: Verify Electron Fuses, codesign & ASAR brand seal (macOS)
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          APP_PATH="./release/mac-arm64/Akron Code.app"
+          if [ ! -d "$APP_PATH" ]; then APP_PATH="./release/mac/Akron Code.app"; fi
+          codesign --verify --deep --strict "$APP_PATH"
+          "$APP_PATH/Contents/Resources/runtimes/node/bin/node" --version
+          "$APP_PATH/Contents/Resources/runtimes/node/bin/node" "$APP_PATH/Contents/Resources/runtimes/node/bin/npm" --version
+          test -e "$APP_PATH/Contents/Resources/lsp-servers/node_modules/.bin/pyright-langserver"
+          test -e "$APP_PATH/Contents/Resources/lsp-servers/node_modules/.bin/typescript-language-server"
+          GR="$APP_PATH/Contents/Resources/runtimes/git"; env -i HOME="$RUNNER_TEMP" PATH="$GR/bin:/usr/bin:/bin" GIT_EXEC_PATH="$GR/libexec/git-core" "$GR/bin/git" --version
+          APP_PATH="$APP_PATH" node -e "
+          const { getCurrentFuseWire, FuseV1Options } = require('@electron/fuses');
+          getCurrentFuseWire(process.env.APP_PATH).then(w => {
+            const ok = w[FuseV1Options.RunAsNode]===48 && w[FuseV1Options.EnableCookieEncryption]===49 && w[FuseV1Options.EnableNodeOptionsEnvironmentVariable]===48 && w[FuseV1Options.EnableNodeCliInspectArguments]===48 && w[FuseV1Options.OnlyLoadAppFromAsar]===49;
+            console.log('MAC_FUSES_OK:', ok);
+            if (!ok) process.exit(1);
+          });
+          "
+          ASAR_TMP=$(mktemp -d)
+          npx --yes @electron/asar extract "$APP_PATH/Contents/Resources/app.asar" "$ASAR_TMP"
+          ASAR_TMP="$ASAR_TMP" RES_DIR="$APP_PATH/Contents/Resources" node -e "
+          const r = require('./electron/brand-guard').verifyBrandIntegrity({ appRoot: process.env.ASAR_TMP, resourcesPath: process.env.RES_DIR });
+          console.log('MAC_ASAR_BRAND_OK:', r.ok, 'checkedFiles:', r.checkedFiles);
+          if (!r.ok) { console.error(r.problems); process.exit(1); }
+          "
+          [ "$(find "$ASAR_TMP" -name '*.map' | wc -l | tr -d ' ')" -eq 0 ]
+          rm -rf "$ASAR_TMP"
+      - name: Verify Electron Fuses & ASAR Brand Seal (Windows)
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $unpacked = if (Test-Path "./release/win-unpacked") { "./release/win-unpacked" } else { "./release/win-arm64-unpacked" }
+          $exe = Join-Path $unpacked "Akron Code.exe"
+          $resDir = Join-Path $unpacked "resources"
+          $asar = Join-Path $resDir "app.asar"
+          $env:WIN_EXE = $exe
+          $env:WIN_RES = $resDir
+          npx --yes @electron/asar extract $asar ./release/_win_asar_check
+          node -e "
+          const { verifyBrandIntegrity } = require('./electron/brand-guard');
+          const res = verifyBrandIntegrity({ appRoot: './release/_win_asar_check', resourcesPath: process.env.WIN_RES });
+          console.log('WIN_BRAND_CHECK:', res.ok);
+          if (!res.ok) process.exit(1);
+          "
+          Remove-Item -Recurse -Force ./release/_win_asar_check
+          node -e "
+          const { getCurrentFuseWire, FuseV1Options } = require('@electron/fuses');
+          getCurrentFuseWire(process.env.WIN_EXE).then(w => {
+            const ok = w[FuseV1Options.RunAsNode]===48 && w[FuseV1Options.EnableCookieEncryption]===49 && w[FuseV1Options.EnableNodeOptionsEnvironmentVariable]===48 && w[FuseV1Options.EnableNodeCliInspectArguments]===48 && w[FuseV1Options.OnlyLoadAppFromAsar]===49;
+            console.log('WIN_FUSES_OK:', ok);
+            if (!ok) process.exit(1);
+          });
+          "
+      - name: Verify Electron Fuses, ASAR Brand Seal & Headless Cold-Boot (Linux)
+        if: startsWith(matrix.platform, 'linux')
+        shell: bash
+        run: |
+          UNPACKED_DIR="./release/linux-unpacked"
+          if [ ! -d "$UNPACKED_DIR" ]; then UNPACKED_DIR="./release/linux-arm64-unpacked"; fi
+          LINUX_BIN="$UNPACKED_DIR/akronbot" node -e "
+          const { getCurrentFuseWire, FuseV1Options } = require('@electron/fuses');
+          getCurrentFuseWire(process.env.LINUX_BIN).then(w => {
+            const ok = w[FuseV1Options.RunAsNode]===48 && w[FuseV1Options.EnableCookieEncryption]===49 && w[FuseV1Options.EnableNodeOptionsEnvironmentVariable]===48 && w[FuseV1Options.EnableNodeCliInspectArguments]===48 && w[FuseV1Options.OnlyLoadAppFromAsar]===49;
+            console.log('LINUX_FUSES_OK:', ok);
+            if (!ok) process.exit(1);
+          });
+          "
+          npx --yes @electron/asar extract "$UNPACKED_DIR/resources/app.asar" ./release/_linux_asar_check
+          LINUX_RES="$UNPACKED_DIR/resources" node -e "
+          const { verifyBrandIntegrity } = require('./electron/brand-guard');
+          const res = verifyBrandIntegrity({ appRoot: './release/_linux_asar_check', resourcesPath: process.env.LINUX_RES });
+          console.log('LINUX_BRAND_CHECK:', res.ok);
+          if (!res.ok) process.exit(1);
+          "
+          rm -rf ./release/_linux_asar_check
+          if ! command -v xvfb-run >/dev/null 2>&1 || ldd "$UNPACKED_DIR/akronbot" | grep -q "not found"; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb libgtk-3-0t64 libnss3 libgbm1 libasound2t64 || sudo apt-get install -y xvfb libgtk-3-0 libnss3 libgbm1 libasound2
+          fi
+          timeout 60 xvfb-run -a env AKRON_COLD_BOOT_CHECK=1 AKRON_NO_DIALOG=1 "$UNPACKED_DIR/akronbot" --no-sandbox --disable-gpu > /tmp/linux-cold-boot.log 2>&1 || true
+          grep -q 'COLD_BOOT_OK.*"ok":true' /tmp/linux-cold-boot.log && echo "COLD_BOOT_OK"
+      - name: Drop the combined Windows installer (unused; would pass GitHub's 2 GB file limit)
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          rm -f release/AkronCode-*-win-setup.exe release/AkronCode-*-win-setup.exe.blockmap
+          ls -la release/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: akron-code-${{ matrix.platform }}
+          retention-days: 1
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.AppImage
+            release/*.tar.gz
+            release/*.crx
+            release/latest*.yml
+          if-no-files-found: error
+
+  bundle:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: actions/checkout@v4
+        with:
+          repository: akronlogic-labs/akron-code
+          ref: ${{ inputs.tag }}
+          token: ${{ secrets.AKRON_SOURCE_TOKEN }}
+          persist-credentials: false
+          path: src
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+      - name: Checksums and release notes
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          cd artifacts
+          shopt -s nullglob
+          sha256sum *.dmg *.zip *.exe *.AppImage *.tar.gz *.crx > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          node -e '
+            const fs = require("fs");
+            const v = process.env.TAG.replace(/^v/, "");
+            const s = fs.readFileSync("../src/CHANGELOG.md", "utf8");
+            const a = s.indexOf("## [" + v + "]"); const b = a < 0 ? -1 : s.indexOf("\n## [", a + 5);
+            const notes = a < 0 ? "" : s.slice(s.indexOf("\n", a) + 1, b < 0 ? undefined : b).trim();
+            fs.writeFileSync("release.json", JSON.stringify({ published_at: new Date().toISOString(), prerelease: /-/.test(v), notes }));
+            console.log("notes:", notes.length, "chars");'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ inputs.tag }}
+          retention-days: 1
+          path: artifacts/
+          if-no-files-found: error
