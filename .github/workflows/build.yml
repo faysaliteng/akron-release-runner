@@ -2,7 +2,7 @@
 # (owner, 3 Dec 2026: the organisation's Actions are blocked on billing; public repositories
 # build for free). That repository holds only this workflow: the source stays in the private
 # akronlogic-labs/akron-code and is checked out at the tag with a read-only token
-# (secret AKRON_SOURCE_TOKEN, created by the owner). Nothing here can publish: the finished
+# (read-only deploy key in secret AKRON_SOURCE_KEY, or a read-only token in AKRON_SOURCE_TOKEN). Nothing here can publish: the finished
 # bundle is a one-day artifact that scripts/release/publish-from-runner.sh, on the Mac,
 # downloads and hands to akroncode.dev's release receiver. Keep this file in step with
 # .github/workflows/build-desktop.yml.
@@ -30,7 +30,8 @@ jobs:
         with:
           repository: akronlogic-labs/akron-code
           ref: ${{ inputs.tag }}
-          token: ${{ secrets.AKRON_SOURCE_TOKEN }}
+          ssh-key: ${{ secrets.AKRON_SOURCE_KEY }}
+          token: ${{ secrets.AKRON_SOURCE_TOKEN || github.token }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -75,7 +76,8 @@ jobs:
         with:
           repository: akronlogic-labs/akron-code
           ref: ${{ inputs.tag }}
-          token: ${{ secrets.AKRON_SOURCE_TOKEN }}
+          ssh-key: ${{ secrets.AKRON_SOURCE_KEY }}
+          token: ${{ secrets.AKRON_SOURCE_TOKEN || github.token }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -224,7 +226,8 @@ jobs:
         with:
           repository: akronlogic-labs/akron-code
           ref: ${{ inputs.tag }}
-          token: ${{ secrets.AKRON_SOURCE_TOKEN }}
+          ssh-key: ${{ secrets.AKRON_SOURCE_KEY }}
+          token: ${{ secrets.AKRON_SOURCE_TOKEN || github.token }}
           persist-credentials: false
           path: src
           sparse-checkout: CHANGELOG.md
