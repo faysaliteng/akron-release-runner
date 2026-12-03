@@ -1,7 +1,7 @@
 # The release build, run from the public repository faysaliteng/akron-release-runner
 # (owner, 3 Dec 2026: the organisation's Actions are blocked on billing; public repositories
 # build for free). That repository holds only this workflow: the source stays in the private
-# akronlogic-labs/akron-code and is checked out at the tag with a read-only token
+# faysaliteng/akron-code-source and is checked out at the tag with a read-only token
 # (read-only deploy key in secret AKRON_SOURCE_KEY, or a read-only token in AKRON_SOURCE_TOKEN). Nothing here can publish: the finished
 # bundle is a one-day artifact that scripts/release/publish-from-runner.sh, on the Mac,
 # downloads and hands to akroncode.dev's release receiver. Keep this file in step with
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Version tag in akronlogic-labs/akron-code, e.g. v1.7.40'
+        description: 'Version tag in faysaliteng/akron-code-source, e.g. v1.7.40'
         required: true
 
 concurrency:
@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: akronlogic-labs/akron-code
+          repository: faysaliteng/akron-code-source
           ref: ${{ inputs.tag }}
           ssh-key: ${{ secrets.AKRON_SOURCE_KEY }}
           token: ${{ secrets.AKRON_SOURCE_TOKEN || github.token }}
@@ -74,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: akronlogic-labs/akron-code
+          repository: faysaliteng/akron-code-source
           ref: ${{ inputs.tag }}
           ssh-key: ${{ secrets.AKRON_SOURCE_KEY }}
           token: ${{ secrets.AKRON_SOURCE_TOKEN || github.token }}
@@ -224,7 +224,7 @@ jobs:
           merge-multiple: true
       - uses: actions/checkout@v4
         with:
-          repository: akronlogic-labs/akron-code
+          repository: faysaliteng/akron-code-source
           ref: ${{ inputs.tag }}
           ssh-key: ${{ secrets.AKRON_SOURCE_KEY }}
           token: ${{ secrets.AKRON_SOURCE_TOKEN || github.token }}
