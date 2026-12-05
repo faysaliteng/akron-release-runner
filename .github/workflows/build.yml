@@ -38,6 +38,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The phone app's tests run in npm test since 1.7.46; one bundles its native bridge, which needs the
+      # phone app's own packages (scripts are not run).
+      - run: npm ci --prefix mobile --ignore-scripts --no-audit --no-fund
       - run: npm run typecheck
       - run: npm run brand:check
       - run: npm run build
