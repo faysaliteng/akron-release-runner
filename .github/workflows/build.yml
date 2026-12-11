@@ -63,7 +63,7 @@ jobs:
         include:
           - os: macos-latest
             platform: mac
-            cmd: npm run build && npx electron-builder --mac dir --config.compression=normal --publish never && node scripts/inject-mac-ext-folder.js
+            cmd: npm run build && { [ ! -f scripts/build-computer-helper.sh ] || bash scripts/build-computer-helper.sh; } && npx electron-builder --mac dir --config.compression=normal --publish never && node scripts/inject-mac-ext-folder.js
           - os: windows-latest
             platform: win
             cmd: npm run build && npx electron-builder --win --config.compression=normal --publish never
