@@ -71,6 +71,8 @@ jobs:
             platform: linux-arm64
             cmd: npm run build && npx electron-builder --linux AppImage tar.gz --arm64 --config.compression=normal --publish never
     runs-on: ${{ matrix.os }}
+    env:
+      AKRON_STORE_IDENTITY_NAME: ${{ secrets.AKRON_STORE_IDENTITY_NAME }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -109,6 +111,28 @@ jobs:
         run: ${{ matrix.cmd }}
         env:
           NODE_OPTIONS: --max-old-space-size=4096
+      # Microsoft Store package (19 Dec 2026): unsigned AppX for x64 and arm64 with the Partner Center identity
+      # from the three AKRON_STORE_* secrets; the Store signs it after certification. Built only when the identity
+      # is set, kept apart from the website bundle (it is uploaded to Partner Center, not to akroncode.dev).
+      - name: Package Microsoft Store (AppX)
+        if: matrix.platform == 'win' && env.AKRON_STORE_IDENTITY_NAME != ''
+        shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          AKRON_BUILD_COMPRESSION: normal
+          AKRON_STORE_IDENTITY_NAME: ${{ secrets.AKRON_STORE_IDENTITY_NAME }}
+          AKRON_STORE_PUBLISHER: ${{ secrets.AKRON_STORE_PUBLISHER }}
+          AKRON_STORE_PUBLISHER_DISPLAY: ${{ secrets.AKRON_STORE_PUBLISHER_DISPLAY }}
+        run: |
+          npx electron-builder --win --config build/electron-builder.store.cjs --publish never
+          ls -la release-store/*.appx
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform == 'win' && env.AKRON_STORE_IDENTITY_NAME != ''
+        with:
+          name: microsoft-store-${{ inputs.tag }}
+          retention-days: 7
+          path: release-store/*.appx
+          if-no-files-found: error
       - name: Verify Electron Fuses, codesign & ASAR brand seal (macOS)
         if: matrix.platform == 'mac'
         shell: bash
