@@ -136,6 +136,7 @@ jobs:
 
           AKRON_STORE_PUBLISHER: ${{ secrets.AKRON_STORE_PUBLISHER }}
           AKRON_STORE_PUBLISHER_DISPLAY: ${{ secrets.AKRON_STORE_PUBLISHER_DISPLAY }}
+          AKRON_STORE_DISPLAY_NAME: ${{ secrets.AKRON_STORE_DISPLAY_NAME }}
         run: |
           npx electron-builder --win --config build/electron-builder.store.cjs --publish never
           ls -la release-store/*.appx
