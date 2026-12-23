@@ -1,0 +1,70 @@
+# Installs a finished Windows installer on a real Windows machine, starts the app and drives the installed Deepdive helper.
+# Runs on this branch only; it builds and publishes nothing.
+name: Windows install check
+on:
+  push:
+    branches: [win-smoke]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The installer of the run named in run.txt
+        shell: bash
+        run: |
+          mkdir -p /d/got && gh run download "$(cat run.txt | tr -d '\r\n ')" -R "$GITHUB_REPOSITORY" -n akron-code-win -D /d/got
+          ls -la /d/got | cut -c1-140
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Recurse D:\got -Filter '*win-setup-x64.exe' | Select-Object -First 1
+          $t = Get-Date; $p = Start-Process $setup.FullName -ArgumentList '/S','/currentuser','/D=D:\akron' -PassThru; if (-not $p.WaitForExit(900000)) { throw 'the installer did not end' }
+          "installer exit $($p.ExitCode) after $([int]((Get-Date) - $t).TotalSeconds) s"
+          Get-Item 'D:\akron\Akron Code.exe','D:\akron\resources\app.asar','D:\akron\resources\native\computer-helper-win\*' | Select-Object Length,FullName | Format-Table -AutoSize
+      - name: The app's own start check
+        shell: pwsh
+        run: |
+          $env:AKRON_COLD_BOOT_CHECK='1'; $env:AKRON_NO_DIALOG='1'
+          $p = Start-Process 'D:\akron\Akron Code.exe' -RedirectStandardOutput boot.log -RedirectStandardError boot.err -PassThru; if (-not $p.WaitForExit(120000)) { "still running after 120 s"; $p.Kill($true) }
+          Get-Content boot.log | Select-Object -Last 15
+          if (-not (Select-String -Path boot.log -Pattern 'COLD_BOOT_OK.*"ok":true' -Quiet)) { Get-Content boot.err | Select-Object -Last 15; throw 'the start check did not pass' }
+      - name: The app as a person starts it
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pictures | Out-Null
+          $p = Start-Process 'D:\akron\Akron Code.exe' -PassThru; Start-Sleep 40
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = New-Object Drawing.Bitmap $b.Width,$b.Height; $g = [Drawing.Graphics]::FromImage($m); $g.CopyFromScreen(0,0,0,0,$m.Size); $m.Save("$PWD\pictures\00-app.png")
+          $all = Get-Process | Where-Object { $_.Path -eq 'D:\akron\Akron Code.exe' }; $all | Select-Object Id,MainWindowTitle,Responding,@{n='MB';e={[int]($_.WorkingSet64/1MB)}} | Format-Table -AutoSize
+          $w = $all | Where-Object { $_.MainWindowTitle }; if (-not $w) { throw 'no window' }; if ($w | Where-Object { -not $_.Responding }) { throw 'the window does not respond' }
+          Get-Content "$env:USERPROFILE\.autobot\logs\debug.jsonl" -Tail 30 -ErrorAction SilentlyContinue | ForEach-Object { $_.Substring(0, [Math]::Min(220, $_.Length)) }
+          $all | Stop-Process -Force
+      - name: The installed Deepdive helper in real apps
+        shell: pwsh
+        run: |
+          npx --yes @electron/asar extract D:\akron\resources\app.asar D:\x
+          git clone -q --depth 1 https://github.com/faysaliteng/deepdive.git D:\dd
+          New-Item -ItemType Directory -Force D:\x\deepdive\test | Out-Null; Copy-Item D:\dd\test\windows-live.js D:\x\deepdive\test\
+          New-Item -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge -Force | Out-Null
+          Set-ItemProperty -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge -Name HideFirstRunExperience -Value 1 -Type DWord
+          "process.resourcesPath = 'D:\\akron\\resources'; process.on('exit', () => console.log('helper from ' + require('D:\\x\\deepdive\\src\\win-helper.js').scriptPath()));" | Set-Content rp.js
+          node -r ./rp.js D:\x\deepdive\test\windows-live.js pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.os }}
+          path: pictures
+          retention-days: 3
