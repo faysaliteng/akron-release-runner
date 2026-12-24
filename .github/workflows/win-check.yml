@@ -1,4 +1,4 @@
-# Installs a finished Windows installer on a real Windows machine, starts the app and drives the installed Deepdive helper.
+# Installs a finished Windows installer on a real Windows machine, starts the app and drives the installed SwoopDive helper.
 # Runs on this branch only; it builds and publishes nothing.
 name: Windows install check
 on:
@@ -55,16 +55,16 @@ jobs:
           if ($all.Id -notcontains [int]$o) { throw 'Akron Code is not in front' }; if ([W]::IsHungAppWindow($h)) { throw 'the window does not respond' }
           Get-Content "$env:USERPROFILE\.autobot\logs\debug.jsonl" -Tail 30 -ErrorAction SilentlyContinue | ForEach-Object { $_.Substring(0, [Math]::Min(220, $_.Length)) }
           $all | Stop-Process -Force
-      - name: The installed Deepdive helper in real apps
+      - name: The installed SwoopDive helper in real apps
         shell: pwsh
         run: |
           npx --yes @electron/asar extract D:\akron\resources\app.asar D:\x
-          git clone -q --depth 1 https://github.com/faysaliteng/deepdive.git D:\dd
-          New-Item -ItemType Directory -Force D:\x\deepdive\test | Out-Null; Copy-Item D:\dd\test\windows-live.js D:\x\deepdive\test\
+          git clone -q --depth 1 https://github.com/faysaliteng/swoopdive.git D:\dd
+          New-Item -ItemType Directory -Force D:\x\swoopdive\test | Out-Null; Copy-Item D:\dd\test\windows-live.js D:\x\swoopdive\test\
           New-Item -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge -Force | Out-Null
           Set-ItemProperty -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge -Name HideFirstRunExperience -Value 1 -Type DWord
-          "process.resourcesPath = 'D:\\akron\\resources'; process.on('exit', () => console.log('helper from ' + require('D:\\x\\deepdive\\src\\win-helper.js').scriptPath()));" | Set-Content rp.js
-          node -r ./rp.js D:\x\deepdive\test\windows-live.js pictures
+          "process.resourcesPath = 'D:\\akron\\resources'; process.on('exit', () => console.log('helper from ' + require('D:\\x\\swoopdive\\src\\win-helper.js').scriptPath()));" | Set-Content rp.js
+          node -r ./rp.js D:\x\swoopdive\test\windows-live.js pictures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
